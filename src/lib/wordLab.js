@@ -9,6 +9,7 @@
 import { addDays } from './date.js';
 import { itemKey, newItem } from './english.js';
 import { CORE_WORDS, QUICK_WORDS } from '../data/wordLab.js';
+import { WORD_TOPICS } from '../data/wordBank.js';
 
 export const LAB_TAG = '單字實驗室';
 
@@ -385,26 +386,68 @@ export function dailyPlan({ settings, states, items, t }) {
   };
 }
 
+// 快速辨識字的主題：內建常用小字＋你的單字表（照原本分類）
+export const QUICK_TOPICS = [
+  { id: 'basic', label: '常用小字（內建）', words: QUICK_WORDS.map((q) => ({ ...q, topic: 'basic' })) },
+  ...WORD_TOPICS.map((tp) => ({ id: tp.id, label: tp.label, words: tp.words.map(([word, zh]) => ({ word, zh, topic: tp.id })) })),
+];
+export const quickTopicOf = (s) => (QUICK_TOPICS.some((tp) => tp.id === s?.quickTopic) ? s.quickTopic : 'all');
+const wkey = (w) => w.toLowerCase();
+
+// 一個主題（或全部）的字；同一個字在兩個主題出現時只留一筆（有例句的優先）
+export function quickPool(topic = 'all') {
+  const list = topic === 'all' ? QUICK_TOPICS.flatMap((tp) => tp.words) : QUICK_TOPICS.find((tp) => tp.id === topic)?.words || [];
+  const seen = new Map();
+  for (const w of list) {
+    const k = wkey(w.word);
+    if (!seen.has(k) || (!seen.get(k).ex && w.ex)) seen.set(k, w);
+  }
+  return [...seen.values()];
+}
+
+// 熟了＝連續答對 2 次
+export const isKnown = (rec) => (rec?.streak || 0) >= 2;
+export function topicProgress(quick, topic) {
+  const w = quick?.words || {};
+  const pool = quickPool(topic);
+  return { total: pool.length, seen: pool.filter((x) => w[x.word]).length, known: pool.filter((x) => isKnown(w[x.word])).length };
+}
+
 // 快速辨識字：還沒熟的排前面，今天已經答過的留在清單裡（畫面不會跳）
-export function quickPicks(quick, t, n = 5) {
+export function quickPicks(quick, t, n = 5, topic = 'all', { skipToday = false } = {}) {
   if (!n) return [];
   const w = quick?.words || {};
-  const doneToday = QUICK_WORDS.filter((q) => w[q.word]?.last === t);
-  const rest = QUICK_WORDS.filter((q) => w[q.word]?.last !== t)
-    .sort((a, b) => (w[a.word]?.streak || 0) - (w[b.word]?.streak || 0) || seedOf(a.word + t) - seedOf(b.word + t));
+  const pool = quickPool(topic);
+  const doneToday = skipToday ? [] : pool.filter((q) => w[q.word]?.last === t);
+  const rest = pool.filter((q) => w[q.word]?.last !== t)
+    .sort((a, b) => (isKnown(w[a.word]) ? 1 : 0) - (isKnown(w[b.word]) ? 1 : 0)
+      || (w[a.word]?.streak || 0) - (w[b.word]?.streak || 0)
+      || seedOf(a.word + t) - seedOf(b.word + t));
   return [...doneToday, ...rest].slice(0, n);
 }
 
-export function quickQuestion(qw, t) {
-  const others = QUICK_WORDS.filter((x) => x.word !== qw.word && x.zh !== qw.zh)
-    .sort((a, b) => seedOf(a.word + qw.word + t) - seedOf(b.word + qw.word + t))
-    .slice(0, 3)
-    .map((x) => x.zh);
+// 兩種方向輪流：看英文選中文、看中文選英文；誘答優先用同一主題的字
+export function quickQuestion(qw, t, pool = quickPool(qw.topic || 'all')) {
+  const dir = qw.ex ? 'en2zh' : seedOf(`${qw.word}|dir|${t}`) % 2 ? 'zh2en' : 'en2zh';
+  const field = dir === 'en2zh' ? 'zh' : 'word';
+  const answer = qw[field];
+  const others = [];
+  const backup = quickPool('all');
+  for (const src of [pool, backup]) {
+    for (const x of src.slice().sort((a, b) => seedOf(a.word + qw.word + t) - seedOf(b.word + qw.word + t))) {
+      if (others.length >= 3) break;
+      const v = x[field];
+      if (x.word === qw.word || x.zh === qw.zh || v === answer || others.includes(v)) continue;
+      others.push(v);
+    }
+  }
   return {
-    id: `quick-${qw.word}`, kind: 'meaning', skill: 'meaning',
-    q: `${qw.ex}\n“${qw.word}” 的意思是？`,
-    options: [qw.zh, ...others], answer: 0,
-    explain: `${qw.word}（${qw.pos}）＝${qw.zh}`,
+    id: `quick-${qw.word}`, kind: 'meaning', skill: 'meaning', dir,
+    q: dir === 'zh2en' ? `「${qw.zh}」的英文是？` : `${qw.ex ? `${qw.ex}\n` : ''}“${qw.word}” 的意思是？`,
+    options: [answer, ...others], answer: 0,
+    explain: `${qw.word}${qw.pos ? `（${qw.pos}）` : ''}＝${qw.zh}`,
+    // 答對後念這個字（看中文選英文的題目，出題時不念，免得直接聽到答案）
+    sayAfter: qw.word,
     why: {},
   };
 }

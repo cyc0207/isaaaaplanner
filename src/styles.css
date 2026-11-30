@@ -1304,3 +1304,6 @@ label.opt { display: inline-flex; align-items: center; gap: 0.25rem; cursor: poi
   .town-worth { color: #f0e3c6; }
   .town-worth .label { color: #d9b9a6; }
 }
+.wl-topic select { width: 100%; }
+.wl-topic { margin-bottom: 0.5rem; }
+.wl-bank .task { align-items: center; }

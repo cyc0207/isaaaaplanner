@@ -314,3 +314,38 @@ describe('發音和互動小遊戲', async () => {
     expect(gameUpdate({}, 'listen', true)).toEqual({ skills: { pos: { ok: 1, n: 1 } }, games: { listen: { played: 1, ok: 1 } } });
   });
 });
+
+describe('我的單字表（分類主題）', async () => {
+  const { WORD_TOPICS } = await import('../src/data/wordBank.js');
+  const { QUICK_TOPICS, quickPool, quickPicks, quickQuestion, topicProgress, quickTopicOf } = await import('../src/lib/wordLab.js');
+  it('10 個分類、375 個字全部收進來，每個都有中文', () => {
+    expect(WORD_TOPICS).toHaveLength(10);
+    expect(WORD_TOPICS.reduce((n, tp) => n + tp.words.length, 0)).toBe(375);
+    expect(WORD_TOPICS.flatMap((tp) => tp.words).every(([w, z]) => w && z)).toBe(true);
+    expect(QUICK_TOPICS[0].id).toBe('basic');
+  });
+  it('全部主題時同一個字只出一次（有例句的優先）', () => {
+    const all = quickPool('all');
+    expect(new Set(all.map((x) => x.word.toLowerCase())).size).toBe(all.length);
+    expect(all.find((x) => x.word === 'inventory').ex).toBeTruthy();
+    expect(quickPool('supply').some((x) => x.word === 'replenishment')).toBe(true);
+  });
+  it('主題練習：只從那個主題出；兩種方向的答案都對', () => {
+    const picks = quickPicks({}, T, 10, 'phrases');
+    expect(picks).toHaveLength(10);
+    expect(picks.every((x) => x.topic === 'phrases')).toBe(true);
+    for (const qw of picks) {
+      const q = quickQuestion(qw, T, quickPool('phrases'));
+      expect(q.options[q.answer]).toBe(q.dir === 'zh2en' ? qw.word : qw.zh);
+      expect(new Set(q.options).size).toBe(4);
+      expect(q.sayAfter).toBe(qw.word);
+    }
+  });
+  it('熟了的字排後面；進度算練過和熟了', () => {
+    const quick = { words: { budget: { streak: 2, n: 2, ok: 2 }, cost: { streak: 0, n: 1, ok: 0 } } };
+    const picks = quickPicks(quick, T, 32, 'finance');
+    expect(picks.at(-1).word).toBe('budget');
+    expect(topicProgress(quick, 'finance')).toMatchObject({ seen: 2, known: 1 });
+    expect(quickTopicOf({ quickTopic: 'nope' })).toBe('all');
+  });
+});

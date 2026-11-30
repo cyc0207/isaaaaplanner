@@ -14,6 +14,7 @@ import {
   sentenceId, sentencePrompt, parseFeedback, submitSentence, addFeedback, SENTENCE_STATUS, ISSUE_LABEL,
   reviewTask, dailyPlan, quickPicks, quickQuestion, quickUpdate, toeicPicks, dayFinished, wordStats, BOX_LABEL,
   speakingErrors, errorCloze, errorRewriteTask, errorOwnTask, errorWordId,
+  QUICK_TOPICS, quickTopicOf, quickPool, topicProgress, isKnown,
   fullSentence, GAMES, STEP_GAME, listenGame, matchGame, dictationGame, dictationOk, builderGame, builderOk, gameUpdate, seedOf,
 } from '../lib/wordLab.js';
 
@@ -112,7 +113,9 @@ export default function WordLab() {
 
   if (view.name === 'word') return <WordFlow key={view.id} word={wordById[view.id]} lab={lab} onBack={back} />;
   if (view.name === 'review') return <ReviewSession lab={lab} due={plan.due} onBack={back} />;
-  if (view.name === 'quick') return <QuickSession lab={lab} n={quickN} onBack={back} />;
+  if (view.name === 'quick') return <QuickSession lab={lab} n={quickN} topic={quickTopicOf(ws)} onBack={back} />;
+  if (view.name === 'topicQuiz') return <QuickSession lab={lab} n={10} topic={view.topic} extra onBack={back} />;
+  if (view.name === 'bank') return <WordBank lab={lab} topic={view.topic} onTopic={(tp) => setView({ name: 'bank', topic: tp })} onQuiz={(tp) => setView({ name: 'topicQuiz', topic: tp })} onBack={back} />;
   if (view.name === 'toeic') return <ToeicMini lab={lab} n={plan.cfg.toeic} onBack={back} />;
   if (view.name === 'errors') return <ErrorList lab={lab} onBack={back} />;
   if (view.name === 'arena') return <GameArena lab={lab} words={arenaWords(plan, states)} onBack={back} />;
@@ -200,6 +203,16 @@ export default function WordLab() {
       </section>
 
       <section className="section">
+        <h2>我的單字表</h2>
+        <TopicPicker ws={ws} quick={states.quick} />
+        <div className="row gap wrap">
+          <button className="btn primary" onClick={() => setView({ name: 'topicQuiz', topic: quickTopicOf(ws) })}>這個主題練 10 題</button>
+          <button className="btn" onClick={() => setView({ name: 'bank', topic: quickTopicOf(ws) })}>看單字表、聽發音</button>
+        </div>
+        {quickN > 0 && <p className="muted small">每天的快速辨識字也從這個主題出。</p>}
+      </section>
+
+      <section className="section">
         <h2>加練</h2>
         <div className="row gap wrap">
           <button className="btn" onClick={() => setView({ name: 'errors' })}>口說錯誤練習</button>
@@ -246,7 +259,7 @@ function QuestionCard({ q, onAnswer, onNext, nextLabel = '下一題', example, t
   const [picked, setPicked] = useState(null);
   const opts = useMemo(() => arrange(q, attempt), [q, attempt]);
   const correct = picked !== null && picked === q.answer;
-  const whole = fullSentence(q);
+  const whole = q.sayAfter || fullSentence(q);
   useEffect(() => {
     if (sayOnOpen && autoOn(ws)) speak(sayOnOpen, 0.9);
   }, [q.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -724,40 +737,45 @@ function RewriteReview({ word, task, sent, t, graded, onGrade, onNext }) {
 }
 
 // ---- 快速辨識字 ----
-function QuickSession({ lab, n, onBack }) {
+// extra：主題練習（不算進今天的快速辨識字）
+function QuickSession({ lab, n, topic = 'all', extra, onBack }) {
   const { api, englishItems } = useData();
   const { states, day, t } = lab;
   const quick = states.quick;
-  const [picks] = useState(() => quickPicks(quick, t, n));
-  const [i, setI] = useState(() => Math.min(day.quickDone || 0, picks.length));
+  const pool = useMemo(() => quickPool(topic), [topic]);
+  const [picks] = useState(() => quickPicks(quick, t, n, topic, { skipToday: extra }));
+  const [i, setI] = useState(() => (extra ? 0 : Math.min(day.quickDone || 0, picks.length)));
+  const [score, setScore] = useState(0);
   const [wrong, setWrong] = useState([]);
   const have = new Set(englishItems.map((it) => itemKey(it.type, it.front)));
   const qw = picks[i];
-  const q = useMemo(() => (qw ? quickQuestion(qw, t) : null), [qw, t]);
+  const q = useMemo(() => (qw ? quickQuestion(qw, t, pool) : null), [qw, t, pool]);
+  const topicLabel = topic === 'all' ? '全部主題' : QUICK_TOPICS.find((tp) => tp.id === topic)?.label;
   const onAnswer = (chosen, attempt) => {
     if (attempt > 0) return;
     const ok = chosen === q.answer;
     api.set('wordLab/quick', quickUpdate(quick, qw, ok, t));
-    api.set(`wordLabDays/${t}`, { quickDone: (day.quickDone || 0) + 1, quickOk: (day.quickOk || 0) + (ok ? 1 : 0) });
+    if (ok) setScore((x) => x + 1);
+    if (!extra) api.set(`wordLabDays/${t}`, { quickDone: (day.quickDone || 0) + 1, quickOk: (day.quickOk || 0) + (ok ? 1 : 0) });
     api.add('wordLabLog', { wordId: `quick:${qw.word}`, word: qw.word, qid: q.id, kind: 'meaning', skill: 'meaning', chosen: q.options[chosen], answer: q.options[q.answer], correct: ok, attempt: 1, errorType: ok ? '' : 'meaning', date: t, atMs: Date.now() });
     if (!ok) setWrong((w) => [...w, qw]);
   };
   const addCard = (w) =>
-    api.add('englishItems', { ...newItem({ type: 'word', front: w.word, back: w.zh, example: w.ex, pos: w.pos, tags: [LAB_TAG, '快速辨識'], source: 'wordLab' }, t), introducedOn: t });
+    api.add('englishItems', bankCard(w, t));
   return (
     <div className="wl">
       <div className="row between">
         <button className="link" onClick={onBack}>← 回單字實驗室</button>
-        <span className="muted small">{Math.min(i + 1, picks.length)}/{picks.length}</span>
+        <span className="muted small">{topicLabel}・{Math.min(i + 1, picks.length)}/{picks.length}</span>
       </div>
       {q ? (
-        <QuestionCard key={q.id} q={q} onAnswer={onAnswer} onNext={() => setI(i + 1)} tag="快速辨識" sayOnOpen={qw.word} />
+        <QuestionCard key={q.id} q={q} onAnswer={onAnswer} onNext={() => setI(i + 1)} tag={extra ? '主題練習' : '快速辨識'} sayOnOpen={q.dir === 'en2zh' ? qw.word : undefined} />
       ) : (
         <div className="card wl-done">
-          <p className="strong">今天的快速辨識字做完了。</p>
+          <p className="strong">{extra ? `這一輪 ${picks.length} 題，第一次就答對 ${score} 題。` : '今天的快速辨識字做完了。'}</p>
           {picks.map((w) => (
             <p key={w.word} className="small">
-              <b>{w.word}</b> <Say text={w.word} />（{w.pos}）{w.zh}
+              <b>{w.word}</b> <Say text={w.word} />{w.pos ? `（${w.pos}）` : ' '}{w.zh}
               {wrong.includes(w) && (have.has(itemKey('word', w.word))
                 ? <span className="muted">・已在卡片庫</span>
                 : <button className="link small" onClick={() => addCard(w)}>・答錯了，加到字卡</button>)}
@@ -1156,5 +1174,88 @@ function Builder({ word, st, seed, record }) {
       {checked === false && <p className="small">順序還不對：點上面的字卡可以拿回來重排。</p>}
       {checked === true && <p className="small strong">排對了！ <Say text={g.sentence} /></p>}
     </>
+  );
+}
+
+// ---- 我的單字表（照你給的分類）----
+
+const topicLabelOf = (id) => QUICK_TOPICS.find((tp) => tp.id === id)?.label || '';
+
+// 加到字卡：進原本的 englishItems 間隔複習；片語存成 phrase
+function bankCard(w, t) {
+  const type = /\s/.test(w.word) ? 'phrase' : 'word';
+  return {
+    ...newItem({ type, front: w.word, back: w.zh, example: w.ex || '', pos: w.pos || '', tags: [LAB_TAG, topicLabelOf(w.topic) || '快速辨識'].filter(Boolean), source: 'wordLab' }, today()),
+    introducedOn: t,
+  };
+}
+
+function TopicPicker({ ws, quick }) {
+  const { api } = useData();
+  const cur = quickTopicOf(ws);
+  const prog = topicProgress(quick, cur);
+  return (
+    <div className="wl-topic">
+      <select value={cur} onChange={(e) => api.set('settings/wordLab', { quickTopic: e.target.value })}>
+        <option value="all">全部主題（{quickPool('all').length} 個字）</option>
+        {QUICK_TOPICS.map((tp) => (
+          <option key={tp.id} value={tp.id}>{tp.label}（{tp.words.length}）</option>
+        ))}
+      </select>
+      <p className="muted small">練過 {prog.seen}/{prog.total}・熟了 {prog.known}（連續答對 2 次算熟）</p>
+    </div>
+  );
+}
+
+function WordBank({ lab, topic, onTopic, onQuiz, onBack }) {
+  const { api, englishItems } = useData();
+  const { states, t } = lab;
+  const w = states.quick?.words || {};
+  const have = new Set(englishItems.map((it) => itemKey(it.type, it.front)));
+  const inCards = (x) => have.has(itemKey('word', x.word)) || have.has(itemKey('phrase', x.word));
+  const list = quickPool(topic);
+  const [q, setQ] = useState('');
+  const s = q.trim().toLowerCase();
+  const shown = s ? list.filter((x) => x.word.toLowerCase().includes(s) || x.zh.includes(s)) : list;
+  const prog = topicProgress(states.quick, topic);
+  return (
+    <div className="wl">
+      <button className="link" onClick={onBack}>← 回單字實驗室</button>
+      <div className="card">
+        <div className="type-chips">
+          <button className={`chip-btn ${topic === 'all' ? 'on' : ''}`} onClick={() => onTopic('all')}>全部</button>
+          {QUICK_TOPICS.map((tp) => (
+            <button key={tp.id} className={`chip-btn ${topic === tp.id ? 'on' : ''}`} onClick={() => onTopic(tp.id)}>{tp.label}</button>
+          ))}
+        </div>
+        <p className="muted small">{list.length} 個字・練過 {prog.seen}・熟了 {prog.known}。點喇叭聽發音；想長期複習的字加到字卡。</p>
+        <div className="row gap">
+          <input className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜尋英文或中文" />
+          <button className="btn primary" onClick={() => onQuiz(topic)}>練 10 題</button>
+        </div>
+      </div>
+      <ul className="list wl-bank">
+        {shown.map((x) => {
+          const rec = w[x.word];
+          return (
+            <li key={x.topic + x.word} className="task">
+              <div className="task-body">
+                <div className="task-title">
+                  <span className="eng-front">{x.word}</span> <Say text={x.word} />
+                  <span className="muted"> {x.zh}</span>
+                </div>
+                <div className="task-meta">
+                  {isKnown(rec) ? <span className="chip ok">熟了</span> : rec ? <span className="chip">練過 {rec.ok}/{rec.n}</span> : <span className="muted">還沒練</span>}
+                  {topic === 'all' && <span>{topicLabelOf(x.topic)}</span>}
+                </div>
+              </div>
+              {inCards(x)
+                ? <span className="muted small">已在字卡</span>
+                : <button className="btn small" onClick={() => api.add('englishItems', bankCard(x, t))}>加到字卡</button>}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
