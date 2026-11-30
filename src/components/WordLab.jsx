@@ -8,6 +8,7 @@ import { ENGLISH_HABIT } from '../lib/seed.js';
 import { logError } from '../lib/errlog.js';
 import { canSpeak, speak } from '../lib/speech.js';
 import { CORE_WORDS } from '../data/wordLab.js';
+import { parseWordLines } from '../data/wordBankHistory.js';
 import {
   STEPS, DONE_STEP, SKILLS, ERROR_TYPES, KIND_LABEL, MODES, BACKLOG, LAB_TAG, wordById,
   arrange, pctText, stepOf, isStarted, isFinished, stepComplete, nextQuestion, visibleExamples, startData, answerUpdate, advanceData, enterSrsOps,
@@ -15,6 +16,7 @@ import {
   reviewTask, dailyPlan, quickPicks, quickQuestion, quickUpdate, toeicPicks, dayFinished, wordStats, BOX_LABEL,
   speakingErrors, errorCloze, errorRewriteTask, errorOwnTask, errorWordId,
   QUICK_TOPICS, quickTopicOf, quickPool, topicProgress, isKnown,
+  FLASH_PLAN, FLASH_GROUP, CAT_TARGETS, CAT_LABEL, STATUS, cardOf, flashQueue, flashOps, wordStatus, bankOverview, bankPool, importPlan, importOps,
   fullSentence, GAMES, STEP_GAME, listenGame, matchGame, dictationGame, dictationOk, builderGame, builderOk, gameUpdate, seedOf,
 } from '../lib/wordLab.js';
 
@@ -111,6 +113,7 @@ export default function WordLab() {
   if (!lab.loaded) return <p className="muted">載入中…</p>;
   const back = () => setView({ name: 'home' });
 
+  if (view.name === 'library') return <Library lab={lab} onBack={back} onList={() => setView({ name: 'bank', topic: 'all' })} />;
   if (view.name === 'word') return <WordFlow key={view.id} word={wordById[view.id]} lab={lab} onBack={back} />;
   if (view.name === 'review') return <ReviewSession lab={lab} due={plan.due} onBack={back} />;
   if (view.name === 'quick') return <QuickSession lab={lab} n={quickN} topic={quickTopicOf(ws)} onBack={back} />;
@@ -128,6 +131,8 @@ export default function WordLab() {
 
   return (
     <div className="wl">
+      <FlashDeck lab={lab} onLibrary={() => setView({ name: 'library' })} />
+
       <div className="card wl-mode">
         <div className="row between wrap gap">
           <strong>單字實驗室</strong>
@@ -1177,6 +1182,143 @@ function Builder({ word, st, seed, record }) {
   );
 }
 
+
+// ---- 每日字卡：點進英文先看到這個 ----
+// 基礎新字 5＋商務新字 3＋基礎複習 5＋商務複習 5＝18 張；翻面看答案，標 ✓ 會／? 不確定／× 不會
+function FlashDeck({ lab, onLibrary }) {
+  const { api, englishItems, wordBankWords, wordLabSettings: ws } = useData();
+  const { states, t } = lab;
+  const [round, setRound] = useState(0);
+  // 一輪開始時算一次，答完的卡不會在畫面上跳走
+  const queue = useMemo(() => flashQueue(englishItems, t, FLASH_PLAN, round ? 10 : 0, wordBankWords).slice(0, round ? 10 : 99),
+    [round, t, wordBankWords.length, englishItems.length > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [i, setI] = useState(0);
+  const [flipped, setFlipped] = useState(false);
+  const [tally, setTally] = useState({ know: 0, unsure: 0, dont: 0 });
+  const cur = queue[i];
+
+  useEffect(() => {
+    if (cur && !flipped && autoOn(ws) && i > 0) speak(cur.w.word, 0.9);
+  }, [i, round]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const mark = (status) => {
+    const card = cardOf(englishItems, cur.w.word) || cur.card;
+    api.batch(flashOps(cur.w, card, status, t, topicLabelOf(cur.w.topic)));
+    api.set('wordLab/quick', quickUpdate(states.quick, cur.w, status === 'know', t));
+    setTally((x) => ({ ...x, [status]: x[status] + 1 }));
+    setFlipped(false);
+    setI(i + 1);
+  };
+  const nNew = queue.filter((x) => x.kind === 'new').length;
+
+  if (!queue.length) {
+    return (
+      <div className="card wl-flash">
+        <div className="row between"><strong>今天的字卡</strong><button className="link small" onClick={onLibrary}>單字庫</button></div>
+        <p className="small">今天沒有要翻的卡了。</p>
+        <button className="btn" onClick={() => { setRound(round + 1); setI(0); }}>再來 10 張</button>
+      </div>
+    );
+  }
+  if (!cur) {
+    return (
+      <div className="card wl-flash">
+        <div className="row between"><strong>今天的字卡做完了</strong><button className="link small" onClick={onLibrary}>單字庫</button></div>
+        <p className="small">✓ 會 {tally.know}・? 不確定 {tally.unsure}・× 不會 {tally.dont}。不會和不確定的明天會再出現。</p>
+        <button className="btn" onClick={() => { setRound(round + 1); setI(0); setTally({ know: 0, unsure: 0, dont: 0 }); }}>再來 10 張</button>
+      </div>
+    );
+  }
+  const w = cur.w;
+  return (
+    <div className="card wl-flash">
+      <div className="row between">
+        <strong>今天的字卡 <span className="num">{i + 1}/{queue.length}</span></strong>
+        <button className="link small" onClick={onLibrary}>單字庫</button>
+      </div>
+      <p className="muted small">{round ? '加練' : `新字 ${nNew}・複習 ${queue.length - nNew}`}</p>
+      <div className={`flashcard ${flipped ? 'back' : ''}`} role="button" tabIndex={0}
+        onClick={() => setFlipped(!flipped)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setFlipped(!flipped)}>
+        <div className="row between small muted">
+          <span>{FLASH_GROUP[w.group]}・{CAT_LABEL[w.cat] || ''}</span>
+          <span>{cur.kind === 'new' ? '新字' : '複習'}</span>
+        </div>
+        <div className="flash-front">
+          <span className="eng-front">{w.word}</span> <Say text={w.word} /> <Say text={w.word} slow />
+        </div>
+        {flipped ? (
+          <div className="flash-back">
+            <p className="flash-zh">{w.zh}</p>
+            {w.simple && <p className="small">= {w.simple}</p>}
+            {w.ex && <p className="small"><Say text={w.ex} /> {w.ex}{w.exZh && <><br /><span className="muted">{w.exZh}</span></>}</p>}
+            {w.colloc && <p className="small muted">常見搭配：{w.colloc}</p>}
+          </div>
+        ) : (
+          <p className="muted small flash-hint">先想想意思，點卡片看答案</p>
+        )}
+      </div>
+      {flipped ? (
+        <div className="row gap flash-marks">
+          <button className="btn grow" onClick={() => mark('dont')}>× 不會</button>
+          <button className="btn grow" onClick={() => mark('unsure')}>? 不確定</button>
+          <button className="btn primary grow" onClick={() => mark('know')}>✓ 會</button>
+        </div>
+      ) : (
+        <button className="btn primary big" onClick={() => setFlipped(true)}>看答案</button>
+      )}
+    </div>
+  );
+}
+
+// ---- 單字庫：六大類目標、四種狀態、貼上新字 ----
+function Library({ lab, onBack, onList }) {
+  const { api, englishItems, wordBankWords } = useData();
+  const { states, t } = lab;
+  const pool = useMemo(() => bankPool(wordBankWords), [wordBankWords]);
+  const ov = bankOverview(pool, englishItems, states.quick);
+  const [text, setText] = useState('');
+  const [msg, setMsg] = useState('');
+  const parsed = useMemo(() => parseWordLines(text), [text]);
+  const plan = useMemo(() => importPlan(parsed, wordBankWords), [parsed, wordBankWords]);
+  const save = () => {
+    const ops = importOps(plan, t);
+    for (let k = 0; k < ops.length; k += 400) api.batch(ops.slice(k, k + 400));
+    setMsg(`加了 ${plan.fresh.length} 個新字、${plan.senses.length} 個新用法，跳過 ${plan.dup.length} 個重複的。`);
+    setText('');
+  };
+  return (
+    <div className="wl">
+      <button className="link" onClick={onBack}>← 回單字實驗室</button>
+      <div className="card">
+        <strong>單字庫 {ov.total} 個</strong>
+        <p className="muted small">第一階段規劃目標 {ov.target} 個，是規劃數字，不是已核實的題目字數。收錄沒有上限，遇到新字就貼進來。</p>
+        <p className="small">✓ 會 {ov.know}・? 不確定 {ov.unsure}・× 不會 {ov.dont}・尚未測試 {ov.untested}</p>
+        <ul className="wl-cat">
+          {ov.rows.map((r) => (
+            <li key={r.cat}>
+              <div className="row between"><strong>{r.label}</strong><span className="num">{r.total}/{r.target}</span></div>
+              <div className="wl-bar"><span style={{ width: `${Math.min(100, (r.total / r.target) * 100)}%` }} /></div>
+              <div className="small muted">✓ 會 {r.know}・? 不確定 {r.unsure}・× 不會 {r.dont}・未測 {r.untested}</div>
+            </li>
+          ))}
+        </ul>
+        <p className="muted small">同一個字的不同詞性和意思合併成一張卡，背面會列出全部用法。等級（CEFR）沒有逐字核實，所以先不標。</p>
+        <button className="btn" onClick={onList}>看全部單字、聽發音</button>
+      </div>
+      <div className="card">
+        <strong>貼上新字</strong>
+        <p className="muted small">一行一個：「英文（Tab 或 |）中文」。可以整段貼上，「02｜基礎與進階動詞」這種標題會自動分類，說明文字會略過。</p>
+        <textarea rows={6} value={text} onChange={(e) => { setText(e.target.value); setMsg(''); }} placeholder={'provide\t提供\nbe willing to | 願意'} />
+        {text.trim() && (
+          <p className="small">讀到 {parsed.length} 行：新字 {plan.fresh.length}・新用法 {plan.senses.length}・重複 {plan.dup.length}</p>
+        )}
+        <button className="btn primary" disabled={!plan.fresh.length && !plan.senses.length} onClick={save}>加進單字庫</button>
+        {msg && <p className="small">{msg}</p>}
+      </div>
+    </div>
+  );
+}
+
 // ---- 我的單字表（照你給的分類）----
 
 const topicLabelOf = (id) => QUICK_TOPICS.find((tp) => tp.id === id)?.label || '';
@@ -1208,15 +1350,17 @@ function TopicPicker({ ws, quick }) {
 }
 
 function WordBank({ lab, topic, onTopic, onQuiz, onBack }) {
-  const { api, englishItems } = useData();
+  const { api, englishItems, wordBankWords } = useData();
   const { states, t } = lab;
   const w = states.quick?.words || {};
   const have = new Set(englishItems.map((it) => itemKey(it.type, it.front)));
   const inCards = (x) => have.has(itemKey('word', x.word)) || have.has(itemKey('phrase', x.word));
-  const list = quickPool(topic);
+  const list = topic === 'all' ? bankPool(wordBankWords) : quickPool(topic);
   const [q, setQ] = useState('');
+  const [st, setSt] = useState('');
   const s = q.trim().toLowerCase();
-  const shown = s ? list.filter((x) => x.word.toLowerCase().includes(s) || x.zh.includes(s)) : list;
+  const statusOf = (x) => wordStatus(x, cardOf(englishItems, x.word), w[x.word]);
+  const shown = list.filter((x) => (!s || x.word.toLowerCase().includes(s) || x.zh.includes(s)) && (!st || statusOf(x) === st));
   const prog = topicProgress(states.quick, topic);
   return (
     <div className="wl">
@@ -1233,6 +1377,12 @@ function WordBank({ lab, topic, onTopic, onQuiz, onBack }) {
           <input className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜尋英文或中文" />
           <button className="btn primary" onClick={() => onQuiz(topic)}>練 10 題</button>
         </div>
+        <div className="type-chips">
+          <button className={`chip-btn ${!st ? 'on' : ''}`} onClick={() => setSt('')}>全部狀態</button>
+          {Object.entries(STATUS).map(([k, v]) => (
+            <button key={k} className={`chip-btn ${st === k ? 'on' : ''}`} onClick={() => setSt(k)}>{v.mark} {v.label}</button>
+          ))}
+        </div>
       </div>
       <ul className="list wl-bank">
         {shown.map((x) => {
@@ -1244,7 +1394,9 @@ function WordBank({ lab, topic, onTopic, onQuiz, onBack }) {
                   <span className="eng-front">{x.word}</span> <Say text={x.word} />
                   <span className="muted"> {x.zh}</span>
                 </div>
+                {x.ex && <div className="small wl-ex">{x.ex}{x.exZh && <span className="muted">・{x.exZh}</span>}</div>}
                 <div className="task-meta">
+                  <span className={`chip ${statusOf(x) === 'know' ? 'ok' : ''}`}>{STATUS[statusOf(x)].mark} {STATUS[statusOf(x)].label}</span>
                   {isKnown(rec) ? <span className="chip ok">熟了</span> : rec ? <span className="chip">練過 {rec.ok}/{rec.n}</span> : <span className="muted">還沒練</span>}
                   {topic === 'all' && <span>{topicLabelOf(x.topic)}</span>}
                 </div>

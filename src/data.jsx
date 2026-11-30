@@ -16,6 +16,8 @@ const COLLECTIONS = [
   'tarotLog', 'placeReviews',
   // Gmail 收進來的信、英文卡片
   'mail', 'englishItems', 'englishJournal',
+  // 單字庫：自己貼進來的新字（內建的在 src/data/）
+  'wordBankWords',
   // 學習計畫：大目標、月目標、每週目標
   'studyGoals',
   // 網站出錯的紀錄（src/lib/errlog.js 寫進來）
@@ -172,6 +174,7 @@ export function DataProvider({ uid, children }) {
       mail: (raw.mail || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0)),
       gmail: settings.gmail || {},
       englishItems: raw.englishItems || [],
+      wordBankWords: raw.wordBankWords || [],
       studyGoals: raw.studyGoals || [],
       errorLog: (raw.errorLog || []).slice().sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0)),
       englishJournal: byId('englishJournal'),

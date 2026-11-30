@@ -7,9 +7,11 @@
 //   wordLabDays/{日期}    當天的快速辨識字、TOEIC 小測
 //   settings/wordLab      { mode, newPerDay }
 import { addDays } from './date.js';
-import { itemKey, newItem } from './english.js';
+import { itemKey, newItem, review, practicable } from './english.js';
 import { CORE_WORDS, QUICK_WORDS } from '../data/wordLab.js';
 import { WORD_TOPICS } from '../data/wordBank.js';
+import { BANK_EXAMPLES } from '../data/wordBankExamples.js';
+import { HISTORY_WORDS, CAT_TARGETS, CAT_LABEL, CAT_GROUP, guessCat } from '../data/wordBankHistory.js';
 
 export const LAB_TAG = '單字實驗室';
 
@@ -387,22 +389,79 @@ export function dailyPlan({ settings, states, items, t }) {
 }
 
 // 快速辨識字的主題：內建常用小字＋你的單字表（照原本分類）
+// 一個字屬於哪一類：先看 11/9 起題目整理的六大類，沒有的照主題猜
+const HISTORY_CAT = new Map();
+for (const s of HISTORY_WORDS) for (const w of s.words) if (!HISTORY_CAT.has(w.word.toLowerCase())) HISTORY_CAT.set(w.word.toLowerCase(), w.cat);
+const TOPIC_CAT = { connectors: 'conj', phrases: 'phrase' };
+export function catOf(word, topic, group) {
+  return HISTORY_CAT.get(word.toLowerCase()) || TOPIC_CAT[topic] || (/\s/.test(word) ? 'phrase' : group === 'business' ? 'biz' : guessCat(word));
+}
+const withEx = (word, ex) => (ex ? { ex } : BANK_EXAMPLES[word] || {});
+
+const bankTopics = WORD_TOPICS.map((tp) => ({
+  id: tp.id,
+  label: tp.label,
+  group: tp.group,
+  words: tp.words.map(([word, zh, simple, ex, colloc]) => ({
+    word, zh, topic: tp.id, group: tp.group, cat: catOf(word, tp.id, tp.group),
+    ...(simple ? { simple } : {}),
+    ...(colloc ? { colloc } : {}),
+    // 你給的例句優先，沒有的用自己編的例句
+    ...withEx(word, ex),
+  })),
+}));
+// 11/9 起題目整理：第一批確認不會的 20 字之後、舊單字表之前
+const historyTopics = HISTORY_WORDS.map((s) => ({
+  id: s.id, label: s.label, group: s.group,
+  words: s.words.map((w) => ({ ...w, topic: s.id, group: s.group, ...withEx(w.word) })),
+}));
 export const QUICK_TOPICS = [
-  { id: 'basic', label: '常用小字（內建）', words: QUICK_WORDS.map((q) => ({ ...q, topic: 'basic' })) },
-  ...WORD_TOPICS.map((tp) => ({ id: tp.id, label: tp.label, words: tp.words.map(([word, zh]) => ({ word, zh, topic: tp.id })) })),
+  bankTopics[0],
+  ...historyTopics,
+  ...bankTopics.slice(1),
+  { id: 'basic', label: '常用小字（內建）', group: 'business', words: QUICK_WORDS.map((q) => ({ ...q, topic: 'basic', group: 'business', cat: catOf(q.word, 'basic', 'business') })) },
 ];
 export const quickTopicOf = (s) => (QUICK_TOPICS.some((tp) => tp.id === s?.quickTopic) ? s.quickTopic : 'all');
 const wkey = (w) => w.toLowerCase();
 
-// 一個主題（或全部）的字；同一個字在兩個主題出現時只留一筆（有例句的優先）
-export function quickPool(topic = 'all') {
-  const list = topic === 'all' ? QUICK_TOPICS.flatMap((tp) => tp.words) : QUICK_TOPICS.find((tp) => tp.id === topic)?.words || [];
+// 同一個字合併成一筆，但不同詞性／意思都留下來（例如 issue：動詞發放、名詞問題）
+function mergeWords(list) {
   const seen = new Map();
   for (const w of list) {
     const k = wkey(w.word);
-    if (!seen.has(k) || (!seen.get(k).ex && w.ex)) seen.set(k, w);
+    const sense = { cat: w.cat, zh: w.zh };
+    if (!seen.has(k)) { seen.set(k, { ...w, senses: [sense] }); continue; }
+    // 第一次出現的那筆為主（第一批確認不會的字在最前面），缺的欄位用後面的補
+    const cur = seen.get(k);
+    // 題目整理裡另一個詞性（issue 動詞／名詞）或你自己貼的新意思才算另一個用法；舊單字表的近義翻譯不重複列
+    const nounish = (c) => c === 'noun' || c === 'biz';
+    const another = (/^h-/.test(w.topic) && !cur.senses.some((x) => x.cat === w.cat || (x.zh === w.zh && nounish(x.cat) && nounish(w.cat)))) || (w.topic === 'custom' && !cur.senses.some((x) => x.zh === w.zh));
+    const senses = another ? [...cur.senses, sense] : cur.senses;
+    // 例句和翻譯要一起換，不要拿別句的中文
+    const exPair = cur.ex ? { ex: cur.ex, exZh: cur.exZh } : { ex: w.ex, exZh: w.exZh };
+    seen.set(k, { ...w, ...cur, ...exPair, senses });
   }
-  return [...seen.values()];
+  return [...seen.values()].map((w) => (w.senses.length > 1 ? { ...w, zh: senseText(w.senses) } : w));
+}
+function senseText(senses) {
+  const multiCat = new Set(senses.map((x) => x.cat)).size > 1;
+  return senses.map((x) => (multiCat && x.cat ? `${CAT_SHORT[x.cat] || ''}${x.zh}` : x.zh)).join('；');
+}
+const CAT_SHORT = { verb: '（動）', noun: '（名）', adj: '（形／副）', conj: '（連／介）', phrase: '（片語）', biz: '（商務）' };
+
+// 一個主題（或全部）的字；同一個字在兩個主題出現時只留一筆
+export function quickPool(topic = 'all') {
+  const list = topic === 'all' ? QUICK_TOPICS.flatMap((tp) => tp.words) : QUICK_TOPICS.find((tp) => tp.id === topic)?.words || [];
+  return mergeWords(list);
+}
+
+// 全部單字庫＝內建＋你之後貼進來的新字（wordBankWords），不設上限
+export function bankPool(custom = []) {
+  const extra = (custom || []).filter((c) => c.word && c.zh).map((c) => {
+    const cat = c.cat || guessCat(c.word);
+    return { word: c.word, zh: c.zh, cat, group: CAT_GROUP[cat] || 'business', topic: 'custom', ...(c.ex ? { ex: c.ex, exZh: c.exZh || '' } : withEx(c.word)) };
+  });
+  return mergeWords([...QUICK_TOPICS.flatMap((tp) => tp.words), ...extra]);
 }
 
 // 熟了＝連續答對 2 次
@@ -428,7 +487,7 @@ export function quickPicks(quick, t, n = 5, topic = 'all', { skipToday = false }
 
 // 兩種方向輪流：看英文選中文、看中文選英文；誘答優先用同一主題的字
 export function quickQuestion(qw, t, pool = quickPool(qw.topic || 'all')) {
-  const dir = qw.ex ? 'en2zh' : seedOf(`${qw.word}|dir|${t}`) % 2 ? 'zh2en' : 'en2zh';
+  const dir = seedOf(`${qw.word}|dir|${t}`) % 2 ? 'zh2en' : 'en2zh';
   const field = dir === 'en2zh' ? 'zh' : 'word';
   const answer = qw[field];
   const others = [];
@@ -671,4 +730,107 @@ export function gameUpdate(st, game, correct) {
     games: { [game]: { played: g.played + 1, ok: g.ok + (correct ? 1 : 0) } },
     ...(correct ? {} : { lastErrorType: skill, errors: { [skill]: ((st?.errors || {})[skill] || 0) + 1 } }),
   };
+}
+
+// ---- 每日字卡（點進英文先看到的）----
+// 用原本 englishItems 的間隔複習：第一次翻到的字會新增一張卡，之後照 review() 的盒子排
+
+export const FLASH_PLAN = { newBasic: 5, newBusiness: 3, reviewBasic: 5, reviewBusiness: 5 };
+export const FLASH_GROUP = { basic: '基礎', business: '商務' };
+export { CAT_TARGETS, CAT_LABEL };
+
+export function cardOf(items, word) {
+  const k1 = itemKey('word', word);
+  const k2 = itemKey('phrase', word);
+  return (items || []).find((it) => it.bankWord === word) || (items || []).find((it) => { const k = itemKey(it.type, it.front); return k === k1 || k === k2; });
+}
+
+// 四種狀態：know 會、dont 不會、unsure 不確定、untested 尚未測試
+export const STATUS = {
+  know: { label: '會', mark: '✓' },
+  unsure: { label: '不確定', mark: '?' },
+  dont: { label: '不會', mark: '×' },
+  untested: { label: '尚未測試', mark: '·' },
+};
+export function wordStatus(w, card, quickRec) {
+  if (card?.bankStatus) return card.bankStatus;
+  if (card && card.reps) return card.box > 0 ? 'know' : 'dont';
+  if (quickRec?.n) return isKnown(quickRec) ? 'know' : quickRec.streak ? 'unsure' : 'dont';
+  // 第一批是你已經確認不會的字
+  if (w.topic === 'weak') return 'dont';
+  return 'untested';
+}
+
+// 單字庫總覽：六大類目前收了幾個、各狀態幾個
+export function bankOverview(pool, items, quick) {
+  const qw = quick?.words || {};
+  const rows = CAT_TARGETS.map((c) => ({ ...c, total: 0, know: 0, unsure: 0, dont: 0, untested: 0 }));
+  const by = Object.fromEntries(rows.map((r) => [r.cat, r]));
+  for (const w of pool) {
+    const r = by[w.cat] || by.biz;
+    r.total += 1;
+    r[wordStatus(w, cardOf(items, w.word), qw[w.word])] += 1;
+  }
+  const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+  return { rows, total: sum('total'), target: sum('target'), know: sum('know'), unsure: sum('unsure'), dont: sum('dont'), untested: sum('untested') };
+}
+
+// 今天的字卡：每一堆先拿到期的複習，再拿新字（確認不會的字最先，然後照題目整理的順序）
+export function flashQueue(items, t, plan = FLASH_PLAN, extra = 0, custom = []) {
+  const pool = bankPool(custom);
+  const out = [];
+  for (const g of ['basic', 'business']) {
+    const mine = pool.filter((w) => w.group === g).map((w) => ({ w, card: cardOf(items, w.word) }));
+    const due = mine.filter((x) => x.card && practicable(x.card) && (x.card.due || '') <= t && x.card.lastReviewed !== t)
+      .sort((a, b) => (a.card.due || '').localeCompare(b.card.due || '') || (a.card.box || 0) - (b.card.box || 0));
+    const fresh = mine.filter((x) => !x.card);
+    const cap = g === 'basic' ? plan.reviewBasic : plan.reviewBusiness;
+    const nNew = (g === 'basic' ? plan.newBasic : plan.newBusiness) + extra;
+    out.push(...due.slice(0, cap + extra).map((x) => ({ ...x, kind: 'review' })), ...fresh.slice(0, nNew).map((x) => ({ ...x, kind: 'new' })));
+  }
+  // 基礎、商務交錯出，不要一直同一種
+  const a = out.filter((x) => x.w.group === 'basic');
+  const b = out.filter((x) => x.w.group === 'business');
+  const mixed = [];
+  while (a.length || b.length) {
+    if (a.length) mixed.push(a.shift());
+    if (b.length) mixed.push(b.shift());
+  }
+  return mixed;
+}
+
+export const bankCardId = (word) => `wb-${seedOf(word.toLowerCase()).toString(36)}`;
+
+// 翻完一張：會＝往後排；不會、不確定＝明天再出。沒有卡就新增一張
+export function flashOps(w, card, status, t, topicLabel = '') {
+  const ok = status === 'know';
+  if (card) return [{ set: `englishItems/${card.id}`, data: { ...review(card, ok, t), bankWord: w.word, bankStatus: status } }];
+  const base = newItem({
+    type: /\s/.test(w.word) ? 'phrase' : 'word', front: w.word, back: w.zh, example: w.ex || '',
+    note: [w.simple && `= ${w.simple}`, w.exZh].filter(Boolean).join('｜'), collocation: w.colloc || '',
+    tags: [LAB_TAG, topicLabel].filter(Boolean), source: 'wordBank',
+  }, t);
+  return [{ add: 'englishItems', id: bankCardId(w.word), data: { ...base, ...review(base, ok, t), introducedOn: t, bankWord: w.word, bankStatus: status } }];
+}
+
+// 貼上新字：和現有的比對。完全一樣的跳過，同一個字但新意思的留下來當另一個用法
+export function importPlan(parsed, custom = []) {
+  const pool = bankPool(custom);
+  const byKey = new Map(pool.map((w) => [w.word.toLowerCase(), w]));
+  const fresh = []; const senses = []; const dup = [];
+  const batchSeen = new Set();
+  for (const p of parsed) {
+    const k = `${p.word.toLowerCase()}|${p.zh}`;
+    if (batchSeen.has(k)) continue;
+    batchSeen.add(k);
+    const cur = byKey.get(p.word.toLowerCase());
+    if (!cur) fresh.push(p);
+    else if ((cur.senses || [{ zh: cur.zh }]).some((x) => x.zh === p.zh) || cur.zh.includes(p.zh)) dup.push(p);
+    else senses.push(p);
+  }
+  return { fresh, senses, dup };
+}
+export const customId = (p) => `${bankCardId(p.word)}-${seedOf(p.zh).toString(36)}`;
+export function importOps(plan, t) {
+  return [...plan.fresh, ...plan.senses].map((p) => ({ set: `wordBankWords/${customId(p)}`, data: { word: p.word, zh: p.zh, cat: p.cat, addedOn: t } }));
 }
