@@ -19,9 +19,9 @@ import { StudyNav } from './StudyPage.jsx';
 import { useGmailSync, SyncButton, QueryEditor } from '../components/Gmail.jsx';
 
 const TABS = [
+  ['lab', '單字'],
   ['mission', '任務'],
   ['practice', '今天'],
-  ['lab', '單字'],
   ['speak', '口說'],
   ['flash', '字卡'],
   ['letters', '閱讀'],
@@ -32,8 +32,8 @@ const TABS = [
 export default function EnglishPage() {
   // /english?tab=speak&topic=work 直接開口說（topic 有給就直接開始聊）；/english?toeic=1 直接打開 TOEIC 閱讀 12 回進度
   const [params] = useSearchParams();
-  // /english?tab=mission 今天的英文任務（預設）；任務卡從首頁點進來時網址會換，分頁跟著換
-  const pick = () => (TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : params.get('toeic') === '1' ? 'practice' : 'mission');
+  // 點進英文預設是「單字」（每日字卡）；/english?tab=mission 今天的英文任務；任務卡從首頁點進來時網址會換，分頁跟著換
+  const pick = () => (TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : params.get('toeic') === '1' ? 'practice' : 'lab');
   const [tab, setTab] = useState(pick);
   useEffect(() => setTab(pick()), [params]); // eslint-disable-line react-hooks/exhaustive-deps
   const [editing, setEditing] = useState(null);

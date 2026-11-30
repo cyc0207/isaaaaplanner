@@ -207,7 +207,7 @@ describe('每日模式', () => {
     expect(picks).toHaveLength(5);
     expect(picks[0].word).toBe('invoice');
     const q = quickQuestion(picks[0], T);
-    expect(q.options[q.answer]).toBe(picks[0].zh);
+    expect(q.options[q.answer]).toBe(q.dir === 'zh2en' ? picks[0].word : picks[0].zh);
     expect(new Set(q.options).size).toBe(4);
   });
   it('TOEIC 小測先出開始學的字', () => {
@@ -318,11 +318,12 @@ describe('發音和互動小遊戲', async () => {
 describe('我的單字表（分類主題）', async () => {
   const { WORD_TOPICS } = await import('../src/data/wordBank.js');
   const { QUICK_TOPICS, quickPool, quickPicks, quickQuestion, topicProgress, quickTopicOf } = await import('../src/lib/wordLab.js');
-  it('10 個分類、375 個字全部收進來，每個都有中文', () => {
-    expect(WORD_TOPICS).toHaveLength(10);
-    expect(WORD_TOPICS.reduce((n, tp) => n + tp.words.length, 0)).toBe(375);
+  it('13 個分類全部收進來，每個都有中文；第一批確認不會的字排第一', () => {
+    expect(WORD_TOPICS).toHaveLength(13);
+    expect(WORD_TOPICS.reduce((n, tp) => n + tp.words.length, 0)).toBe(495);
     expect(WORD_TOPICS.flatMap((tp) => tp.words).every(([w, z]) => w && z)).toBe(true);
-    expect(QUICK_TOPICS[0].id).toBe('basic');
+    expect(QUICK_TOPICS[0].id).toBe('weak');
+    expect(QUICK_TOPICS.at(-1).id).toBe('basic');
   });
   it('全部主題時同一個字只出一次（有例句的優先）', () => {
     const all = quickPool('all');
@@ -347,5 +348,71 @@ describe('我的單字表（分類主題）', async () => {
     expect(picks.at(-1).word).toBe('budget');
     expect(topicProgress(quick, 'finance')).toMatchObject({ seen: 2, known: 1 });
     expect(quickTopicOf({ quickTopic: 'nope' })).toBe('all');
+  });
+});
+
+describe('11/9 起題目整理＋每日字卡', async () => {
+  const { HISTORY_WORDS, parseWordLines, CAT_TARGETS } = await import('../src/data/wordBankHistory.js');
+  const { bankPool, quickPool, flashQueue, flashOps, wordStatus, bankOverview, importPlan, importOps, cardOf, FLASH_PLAN } = await import('../src/lib/wordLab.js');
+  it('六大類都讀進來，標題和說明文字會略過', () => {
+    expect(HISTORY_WORDS.map((s) => s.words.length)).toEqual([43, 128, 124, 103, 95, 178]);
+    expect(CAT_TARGETS.reduce((n, c) => n + c.target, 0)).toBe(650);
+    const p = parseWordLines('02｜基礎與進階動詞\n\nobtain\t取得\n這類詞彙很重要。\n06｜固定搭配與片語\nbe willing to | 願意');
+    expect(p).toEqual([{ word: 'obtain', zh: '取得', cat: 'verb' }, { word: 'be willing to', zh: '願意', cat: 'phrase' }]);
+  });
+  it('同一個字合併，但不同詞性都留下；每個字都有例句', () => {
+    const pool = bankPool();
+    expect(new Set(pool.map((w) => w.word.toLowerCase())).size).toBe(pool.length);
+    expect(pool.find((w) => w.word === 'issue').zh).toBe('（動）發放、發布；（名）問題、議題');
+    expect(pool.filter((w) => !w.ex)).toEqual([]);
+    expect(quickPool('h-conj')[0].word).toBe('unless');
+  });
+  it('每天 18 張：基礎新 5、商務新 3；確認不會的字先出；基礎商務交錯', () => {
+    const q = flashQueue([], T);
+    expect(q).toHaveLength(FLASH_PLAN.newBasic + FLASH_PLAN.newBusiness);
+    expect(q.filter((x) => x.w.group === 'basic')).toHaveLength(5);
+    expect(q[0].w.word).toBe('unless');
+    expect(q[1].w.group).toBe('business');
+    expect(q.every((x) => x.kind === 'new')).toBe(true);
+  });
+  it('翻過的字變成原本的間隔複習卡；到期才回來，今天複習過不重出', () => {
+    const w = bankPool().find((x) => x.word === 'unless');
+    const [op] = flashOps(w, null, 'unsure', T);
+    expect(op.add).toBe('englishItems');
+    expect(op.data).toMatchObject({ front: 'unless', back: '除非', box: 0, due: '2026-10-22', bankStatus: 'unsure', bankWord: 'unless' });
+    const card = { id: op.id, ...op.data };
+    expect(flashQueue([card], T).some((x) => x.w.word === 'unless')).toBe(false);
+    const next = flashQueue([card], '2026-10-22');
+    expect(next.find((x) => x.w.word === 'unless').kind).toBe('review');
+    const [op2] = flashOps(w, card, 'know', '2026-10-22');
+    expect(op2.set).toBe(`englishItems/${card.id}`);
+    expect(op2.data).toMatchObject({ box: 1, bankStatus: 'know' });
+    expect(cardOf([card], 'unless')).toBe(card);
+  });
+  it('四種狀態：會／不會／不確定／尚未測試；第一批算不會', () => {
+    const pool = bankPool();
+    const weak = pool.find((x) => x.word === 'unless');
+    const plain = pool.find((x) => x.word === 'provide');
+    expect(wordStatus(weak, null, null)).toBe('dont');
+    expect(wordStatus(plain, null, null)).toBe('untested');
+    expect(wordStatus(plain, { bankStatus: 'unsure' }, null)).toBe('unsure');
+    expect(wordStatus(plain, null, { n: 2, ok: 2, streak: 2 })).toBe('know');
+    const ov = bankOverview(pool, [], {});
+    expect(ov.total).toBe(pool.length);
+    expect(ov.dont).toBe(20);
+    expect(ov.untested + ov.dont).toBe(pool.length);
+  });
+  it('貼上新字：新的加、新意思留、重複的跳過', () => {
+    const plan = importPlan(parseWordLines('acquire\t獲得\nissue\t發行股票\nunless\t除非'));
+    expect(plan.fresh.map((p) => p.word)).toEqual(['acquire']);
+    expect(plan.senses.map((p) => p.word)).toEqual(['issue']);
+    expect(plan.dup.map((p) => p.word)).toEqual(['unless']);
+    const ops = importOps(plan, T);
+    expect(ops).toHaveLength(2);
+    const custom = ops.map((o) => o.data);
+    const pool = bankPool(custom);
+    expect(pool.find((w) => w.word === 'acquire')).toMatchObject({ cat: 'verb', topic: 'custom' });
+    expect(pool.find((w) => w.word === 'issue').zh).toContain('發行股票');
+    expect(importPlan(parseWordLines('acquire\t獲得'), custom).dup).toHaveLength(1);
   });
 });
